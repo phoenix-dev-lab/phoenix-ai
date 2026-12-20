@@ -63,6 +63,27 @@
   footer { padding: 40px 6vw 50px; color: var(--dim); font-size: 12px; display: flex; gap: 20px; flex-wrap: wrap; justify-content: space-between; }
   footer a { color: var(--dim); }
 
+  /* Démo Phoenix Predictor */
+  .demo { margin-top: 22px; }
+  .demo h3 { margin-bottom: 14px; }
+  .notice { border: 1px solid #5a3410; padding: 12px 14px; font-size: 13px; color: var(--o2); margin-bottom: 20px; }
+  .notice strong { color: var(--o); }
+  .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 18px; }
+  .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+  .field input { width: 100%; background: #000; color: var(--o2); border: 1px solid #5a3410; padding: 10px 12px; font: 14px var(--font); outline: none; }
+  .field input:focus { border-color: var(--o); }
+  .field input[aria-invalid="true"] { border-color: #ff6b5a; }
+  .hint { font-size: 11px; color: var(--dim); margin-top: 4px; }
+  .ferr { font-size: 12px; color: #ff6b5a; min-height: 1.2em; margin-top: 4px; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; background: rgba(0,0,0,.6); color: var(--o); }
+  #pstatus { margin-top: 20px; min-height: 2.4em; font-size: 14px; }
+  #pstatus.err { color: #ff6b5a; }
+  #pstatus.busy::before { content: ""; display: inline-block; width: 8px; height: 8px; background: var(--o); margin-right: 10px; animation: blink 1s steps(1) infinite; }
+  .price { color: var(--o); font-size: clamp(30px, 6vw, 44px); font-weight: 700; line-height: 1.2; }
+  .price-note { font-size: 12px; color: var(--dim); margin-top: 6px; }
+  #pstatus .btn { margin-top: 12px; }
+  @media (max-width: 600px) { .fields { grid-template-columns: 1fr; } }
+
   /* Modal d'inscription */
   dialog { margin: auto; background: #050505; color: var(--text); width: min(460px, 92vw); border: 1px solid; border-image: var(--grad) 1; }
   dialog::backdrop { background: rgba(0,0,0,.82); }
@@ -103,6 +124,38 @@
       <p>Premier modèle expérimental de Phoenix AI.</p>
       <span class="tag">Recherche et développement en cours</span>
     </div>
+
+    <div class="card demo" id="demo">
+      <h3>&gt; Démo interactive</h3>
+      <div class="notice">
+        <strong>Démo expérimentale.</strong> Phoenix Predictor v1 a été entraîné sur des <strong>données simulées</strong> :
+        l'estimation obtenue n'est <strong>pas réelle</strong> et ne reflète aucun vrai prix de logement.
+      </div>
+      <form id="pform" novalidate>
+        <div class="fields">
+          <div class="field">
+            <label for="f-surface">Surface (m²)</label>
+            <input id="f-surface" name="surface" type="number" step="any" inputmode="decimal" placeholder="ex. 65" aria-describedby="e-surface">
+            <div class="hint">20 à 150</div>
+            <div class="ferr" id="e-surface"></div>
+          </div>
+          <div class="field">
+            <label for="f-pieces">Pièces</label>
+            <input id="f-pieces" name="pieces" type="number" step="1" inputmode="numeric" placeholder="ex. 3" aria-describedby="e-pieces">
+            <div class="hint">1 à 6</div>
+            <div class="ferr" id="e-pieces"></div>
+          </div>
+          <div class="field">
+            <label for="f-distance">Distance du centre (km)</label>
+            <input id="f-distance" name="distance" type="number" step="any" inputmode="decimal" placeholder="ex. 4,5" aria-describedby="e-distance">
+            <div class="hint">0,5 à 20</div>
+            <div class="ferr" id="e-distance"></div>
+          </div>
+        </div>
+        <button class="btn primary" id="pbtn" type="submit">&gt; Estimer</button>
+      </form>
+      <div id="pstatus" role="status" aria-live="polite"></div>
+    </div>
   </section>
 
   <section id="description">
@@ -140,10 +193,14 @@
 </dialog>
 
 <script>
+/* ---------- Config ----------
+   Adresse de l'API Phoenix Predictor (remplace par l'adresse publique ngrok quand elle sera prête). */
+const API_URL = "http://127.0.0.1:8001";
+
 /* ---------- Waitlist ----------
    GitHub Pages ne stocke rien : colle ici l'URL de ton formulaire Formspark,
    par ex. "https://submit-form.com/TON_FORM_ID". Le site envoie { email, consent, source } en JSON. */
-const FORM_ENDPOINT = "https://submit-form.com/1eA759wnq";
+const FORM_ENDPOINT = "";
 
 const dlg = document.getElementById("dlg");
 const statusEl = document.getElementById("status");
@@ -167,6 +224,106 @@ document.getElementById("form").addEventListener("submit", async e => {
     e.target.reset();
   } catch { statusEl.textContent = "Erreur, réessaie dans un instant."; }
 });
+
+/* ---------- Démo Phoenix Predictor ---------- */
+(() => {
+  const LIMITS = {
+    surface:  { min: 20,  max: 150, int: false, msg: "Surface : entre 20 et 150 m²." },
+    pieces:   { min: 1,   max: 6,   int: true,  msg: "Pièces : un nombre entier entre 1 et 6." },
+    distance: { min: 0.5, max: 20,  int: false, msg: "Distance : entre 0,5 et 20 km." }
+  };
+  const POLL_MS = 1500, POLL_TIMEOUT_MS = 60000, REQUEST_TIMEOUT_MS = 10000;
+  const form = document.getElementById("pform"), btn = document.getElementById("pbtn"), out = document.getElementById("pstatus");
+  const eur = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let busy = false;
+
+  class Offline extends Error {}
+
+  // Toutes les requêtes passent ici : en-tête ngrok + délai max. Erreur réseau ou délai => Predictor hors ligne.
+  async function call(path, opts = {}) {
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      return await fetch(API_URL + path, { ...opts, signal: ctrl.signal, headers: { "ngrok-skip-browser-warning": "1", ...(opts.headers || {}) } });
+    } catch { throw new Offline(); }
+    finally { clearTimeout(timer); }
+  }
+
+  function show(text, cls = "") { out.className = cls; out.textContent = text; }
+
+  function showResult(prix) {
+    out.className = "";
+    out.textContent = "";
+    const price = document.createElement("div"); price.className = "price"; price.textContent = eur.format(prix);
+    const note = document.createElement("div"); note.className = "price-note"; note.textContent = "Estimation fictive : modèle entraîné sur des données simulées.";
+    out.append(price, note);
+  }
+
+  function showRetry(text) {
+    show(text, "err");
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = "> Relancer";
+    b.onclick = () => form.requestSubmit();
+    out.append(document.createElement("br"), b);
+  }
+
+  function ordinal(n) { return n === 1 ? "1er" : n + "e"; }
+
+  function validate() {
+    const values = {}; let firstBad = null;
+    for (const name of Object.keys(LIMITS)) {
+      const L = LIMITS[name], input = form.elements[name], err = document.getElementById("e-" + name);
+      const raw = input.value.trim(), v = Number(raw);
+      const ok = raw !== "" && Number.isFinite(v) && v >= L.min && v <= L.max && (!L.int || Number.isInteger(v));
+      input.setAttribute("aria-invalid", ok ? "false" : "true");
+      err.textContent = ok ? "" : (raw === "" ? "Champ obligatoire. " : "") + L.msg;
+      if (ok) values[name] = v; else if (!firstBad) firstBad = input;
+    }
+    if (firstBad) { firstBad.focus(); return null; }
+    return values;
+  }
+
+  async function poll(ticket) {
+    const start = Date.now();
+    while (true) {
+      if (Date.now() - start > POLL_TIMEOUT_MS) return showRetry("Délai dépassé : Predictor met trop de temps à répondre.");
+      const r = await call("/ticket/" + encodeURIComponent(ticket));
+      if (r.status === 404) return showRetry("Ce ticket a expiré.");
+      if (!r.ok) return show("Erreur du serveur (" + r.status + "). Réessaie dans un instant.", "err");
+      const d = await r.json();
+      if (d.statut === "termine") {
+        const prix = d.resultat && d.resultat.prix_estime;
+        return typeof prix === "number" && Number.isFinite(prix) ? showResult(prix) : show("Réponse inattendue du serveur.", "err");
+      }
+      if (d.statut === "erreur") return show("Une erreur est survenue pendant le calcul. Réessaie.", "err");
+      if (d.statut === "en_attente") show("Tu es " + ordinal(Number(d.position) || 1) + " dans la file", "busy");
+      else if (d.statut === "en_cours") show("Calcul en cours...", "busy");
+      else return show("Réponse inattendue du serveur.", "err");
+      await sleep(POLL_MS);
+    }
+  }
+
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (busy) return;
+    const values = validate();
+    if (!values) return;
+    busy = true; btn.disabled = true;
+    show("Envoi de la demande...", "busy");
+    try {
+      const r = await call("/predict", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) });
+      if (r.status === 422) show("Valeurs refusées par le modèle : vérifie les limites indiquées.", "err");
+      else if (r.status === 429) show("Trop de monde, réessaie dans quelques instants.", "err");
+      else if (r.status !== 202 && !r.ok) show("Erreur du serveur (" + r.status + "). Réessaie dans un instant.", "err");
+      else {
+        const { ticket } = await r.json();
+        if (!ticket) show("Réponse inattendue du serveur.", "err");
+        else await poll(ticket);
+      }
+    } catch (err) {
+      show(err instanceof Offline ? "Predictor est hors ligne pour le moment." : "Une erreur est survenue. Réessaie dans un instant.", "err");
+    } finally { busy = false; btn.disabled = false; }
+  });
+})();
 
 /* ---------- Fond ASCII ---------- */
 const cv = document.getElementById("bg"), ctx = cv.getContext("2d");
